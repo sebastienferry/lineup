@@ -16,6 +16,10 @@ final class Store: ObservableObject {
     @Published private(set) var canChangePriority = false
     /// The ticket keys and event ids an action is running on, drawn dimmed until it finishes.
     @Published private(set) var busy: Set<String> = []
+    /// The tickets checked off, out of the list at once rather than after Jira answers and the
+    /// list is read again. A key maps to when Jira confirmed the transition, nil while it runs;
+    /// it is dropped once a refresh started after that confirmation.
+    @Published private(set) var closing: [String: Date?] = [:]
     /// A one-line report of the last action, cleared after a few seconds.
     @Published private(set) var notice: String?
     /// The slots Claude proposed, waiting for the user to apply or dismiss them.
@@ -38,7 +42,9 @@ final class Store: ObservableObject {
     private var inboxTimer: Timer?
 
     var jira: JiraClient { JiraClient(config: config) }
-    var backlog: Backlog { Backlog(tickets: tickets, events: upcoming, projects: projects, hiddenKeys: Set(hidden)) }
+    var backlog: Backlog {
+        Backlog(tickets: tickets.filter { closing[$0.key] == nil }, events: upcoming, projects: projects, hiddenKeys: Set(hidden))
+    }
     /// Upcoming events over the planning horizon: the agenda shows the first days, the backlog
     /// links tickets to their blocks across all of them.
     @Published private(set) var upcoming: [AgendaEvent] = []
@@ -91,10 +97,25 @@ final class Store: ObservableObject {
         inboxItems = inbox.items()
     }
 
+    /// Reads everything again. Asked while a read runs, it reads once more when that one ends,
+    /// so a change made in the meantime is not missed until the next timer tick.
     func refresh() async {
-        guard !isRefreshing else { return }
+        guard !isRefreshing else {
+            refreshesAgain = true
+            return
+        }
         isRefreshing = true
         defer { isRefreshing = false }
+        repeat {
+            refreshesAgain = false
+            await load()
+        } while refreshesAgain
+    }
+
+    private var refreshesAgain = false
+
+    private func load() async {
+        let startedAt = Date()
         config = Config.load()
         var errors: [String] = []
 
@@ -107,7 +128,10 @@ final class Store: ObservableObject {
             return found + extra
         }
         let (fetchedTickets, ticketsError) = await ticketsResult
-        if let fetchedTickets { tickets = fetchedTickets }
+        if let fetchedTickets {
+            tickets = fetchedTickets
+            closing = closing.filter { _, confirmedAt in confirmedAt.map { $0 > startedAt } ?? true }
+        }
         if let ticketsError { errors.append("Jira : \(ticketsError)") }
 
         if await calendar.requestAccess() {
@@ -128,9 +152,22 @@ final class Store: ObservableObject {
 
     // MARK: Actions
 
+    /// Takes the ticket out of the list right away and puts it back if Jira refuses.
     func closeTicket(_ ticket: Ticket) {
-        perform(on: ticket.key, done: "✅ \(ticket.key) passé en \(config.doneStatus)") {
-            try await self.jira.close(key: ticket.key)
+        let key = ticket.key
+        guard !closing.keys.contains(key) else { return }
+        closing[key] = .some(nil)
+        show("⏳ \(key) → \(config.doneStatus)…")
+        Task {
+            do {
+                try await jira.close(key: key)
+                closing[key] = Date()
+                show("✅ \(key) passé en \(config.doneStatus)")
+            } catch {
+                closing[key] = nil
+                show("⚠ \(key) non fermé : \(error.localizedDescription)")
+            }
+            await refresh()
         }
     }
 

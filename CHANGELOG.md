@@ -16,6 +16,9 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
+- Checking a ticket off takes it out of the list at once instead of after Jira's transition and a
+  full refresh; it comes back with the error if Jira refuses. A refresh asked while one runs now
+  runs again when it ends, rather than being dropped until the next timer tick.
 - `install.sh` builds with the Command Line Tools alone on macOS 27, whose SDK needs Xcode's
   SwiftUI macros: it falls back to the newest macOS 26 SDK.
 
