@@ -16,22 +16,33 @@ All notable changes to this project are documented in this file. The format is b
 
 ### Fixed
 
-- Checking a ticket off takes it out of the list at once instead of after Jira's transition and a
-  full refresh; it comes back with the error if Jira refuses. A refresh asked while one runs now
-  runs again when it ends, rather than being dropped until the next timer tick.
+- A refresh asked while one runs now runs again when it ends, rather than being dropped until
+  the next timer tick.
 - `install.sh` builds with the Command Line Tools alone on macOS 27, whose SDK needs Xcode's
   SwiftUI macros: it falls back to the newest macOS 26 SDK.
 
 ### Removed
 
+- Jira: Lineup no longer calls `acli` nor the Jira REST API. The settings `jiraSite`,
+  `jiraEmail`, `jql`, `createProjects`, `issueType`, `doneStatus` and `acliPath` are ignored,
+  the Keychain token is no longer read, and pinning a ticket of another project is gone.
 - Reminders: Lineup no longer reads or writes reminders. The list shows the tickets with a
   block in the calendar, then the others; the agenda shows the calendar alone; the
   setting for the reminders command line is gone.
 
 ### Changed
 
-- Quick add creates tickets only; an `@` time blocks an hour for the new ticket in the chosen
-  calendar.
+- Tasks come from the Obsidian vault instead of Jira: the open notes (`todo`, `doing`,
+  `waiting`) of `tasksFolder` in `vaultPath` (default `~/Documents/Vaults/brain/tasks`), reloaded
+  within two seconds of a change. Checking a task off writes `status: done` and `done_at`, the
+  priority arrows rewrite `priority`, both at once and without a token, and a key opens the note
+  in Obsidian. A row shows the due date when there is one.
+- Quick add creates a task note with the next free `T-xxx` id and the vault's whole
+  frontmatter; an `@` time blocks an hour for it in the chosen calendar.
+- Calendar blocks, from quick add or the planner, are titled with the task key alone, with no
+  notes, as the vault asks. The planner also gets each task's due date.
+- A `sensitive: true` task shows as its key and a lock; its title is never sent to the planner
+  nor written to the calendar.
 
 ## [0.7.0] - 2026-10-22
 

@@ -21,6 +21,8 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>Lineup shows your meetings in its agenda and adds the blocks you plan for your tickets.</string>
+	<string>Lineup shows your meetings in its agenda and adds the blocks you plan for your tasks.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Lineup reads and updates the task notes of your Obsidian vault.</string>
 </dict>
 </plist>

@@ -23,15 +23,14 @@ func expect<T: Equatable>(_ actual: T, _ expected: T, _ line: Int = #line) throw
     guard actual == expected else { throw Mismatch(description: "line \(line): got \(actual), expected \(expected)") }
 }
 
-/// Canned command output, keyed by the subcommand, recording every call.
+/// Canned command output, keyed by the first argument, recording every call.
 final class FakeRunner: CommandRunner, @unchecked Sendable {
     var outputs: [String: ShellResult] = [:]
     private(set) var calls: [[String]] = []
 
     func run(_ executable: String, _ arguments: [String]) async throws -> ShellResult {
         calls.append(arguments)
-        let subcommand = arguments.first == "jira" ? arguments.dropFirst(2).first ?? "" : arguments.first ?? ""
-        return outputs[subcommand] ?? ShellResult(exitCode: 0, stdout: "", stderr: "")
+        return outputs[arguments.first ?? ""] ?? ShellResult(exitCode: 0, stdout: "", stderr: "")
     }
 }
 
@@ -107,31 +106,17 @@ await check("the legacy priority scheme sorts with the default one and steps wit
     try expect(steppedPriority("Major", by: -1), "Critical")
     try expect(steppedPriority("Blocker", by: -1), nil)
 }
-await check("a key typed in the search reads as a ticket key") {
-    try expect(ticketKey(fromQuery: " pe-2469 "), "PE-2469")
-    try expect(ticketKey(fromQuery: "PE 2469"), nil)
-    try expect(ticketKey(fromQuery: "rotate token"), nil)
-}
-await check("pinned keys are saved once and removed") {
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent("lineup-pinned-\(UUID().uuidString).json")
-    let pins = TicketKeyList(url: url)
-    try pins.add("PE-1")
-    try pins.add("PE-1")
-    try pins.add("OPS-7")
-    try expect(pins.keys(), ["PE-1", "OPS-7"])
-    try pins.remove("PE-1")
-    try expect(pins.keys(), ["OPS-7"])
+await check("hidden keys are saved once and removed") {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("lineup-hidden-\(UUID().uuidString).json")
+    let hidden = TicketKeyList(url: url)
+    try hidden.add("T-001")
+    try hidden.add("T-001")
+    try hidden.add("T-007")
+    try expect(hidden.keys(), ["T-001", "T-007"])
+    try hidden.remove("T-001")
+    try expect(hidden.keys(), ["T-007"])
     try? FileManager.default.removeItem(at: url)
 }
-await check("pinned tickets are fetched open only, in one query") {
-    let runner = FakeRunner()
-    runner.outputs["search"] = ShellResult(exitCode: 0, stdout: "[]", stderr: "")
-    _ = try await JiraClient(config: .defaults, runner: runner).openTickets(keys: ["PE-1", "OPS-7"])
-    let call = runner.calls.first ?? []
-    let jql = call.firstIndex(of: "--jql").map { call[$0 + 1] } ?? ""
-    try expect(jql, "key in (PE-1, OPS-7) AND statusCategory != Done")
-}
-
 await check("a hidden ticket leaves both parts of the list, its block included") {
     let block = AgendaEvent(
         id: "e", title: "SFE-2 Rotate", start: Date().addingTimeInterval(3600), end: Date().addingTimeInterval(7200), isAllDay: false, meetURL: nil
@@ -161,50 +146,103 @@ await check("a calendar block naming an open ticket takes it out of the unschedu
 
 // MARK: Config
 
-await check("missing keys take their defaults") {
-    let config = try JSONDecoder().decode(Config.self, from: Data(#"{"createProjects": ["SFE", "PE"]}"#.utf8))
-    try expect(config.createProjects, ["SFE", "PE"])
-    try expect(config.issueType, "Task")
+await check("missing keys take their defaults, the former Jira ones are ignored") {
+    let config = try JSONDecoder().decode(Config.self, from: Data(#"{"jql": "project = SFE", "vaultPath": "~/Vault"}"#.utf8))
+    try expect(config.vaultPath, "~/Vault")
+    try expect(config.tasksFolder, "tasks")
     try expect(config.agendaDays, 3)
+    try expect(config.tasksFolderURL.path.hasSuffix("/Vault/tasks"), true)
 }
-await check("known projects include the ones the JQL names") {
+await check("a task opens in Obsidian by its note") {
     var config = Config.defaults
-    config.createProjects = ["PE"]
-    config.jql = "project = SFE AND statusCategory != Done"
-    try expect(config.knownProjects, ["PE", "SFE"])
-    config.jql = "project in (ABC, \"DEF\") ORDER BY priority"
-    try expect(config.knownProjects, ["PE", "ABC", "DEF"])
+    config.vaultPath = "/tmp/brain"
+    try expect(config.obsidianURL(for: "T-042")?.absoluteString, "obsidian://open?vault=brain&file=tasks/t-042")
+}
+
+// MARK: Vault
+
+func scratchVault() throws -> TaskVault {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("lineup-vault-\(UUID().uuidString)/tasks")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    return TaskVault(folder: folder)
+}
+
+func note(_ id: String, title: String, status: String = "todo", priority: String = "medium", due: String = "", sensitive: Bool = false) -> String {
+    """
+    ---
+    id: \(id)
+    title: \(title)
+    status: \(status)            # todo | doing | waiting | done | dropped
+    priority: \(priority)
+    created: 2026-11-19
+    due: \(due)
+    done_at:
+    requester: ""
+    sensitive: \(sensitive)
+    ---
+
+    Body of \(id): status: done is only text here.
+    """
+}
+
+await check("the vault lists its open tasks and reads their frontmatter") {
+    let vault = try scratchVault()
+    try note("T-001", title: #""Platform Catalog : écrire le manifest \"local\"""#, priority: "high", due: "2026-11-22").write(to: vault.fileURL(for: "T-001"), atomically: true, encoding: .utf8)
+    try note("T-002", title: "'It''s waiting'", status: "waiting", sensitive: true).write(to: vault.fileURL(for: "T-002"), atomically: true, encoding: .utf8)
+    try note("T-003", title: "\"Closed\"", status: "done").write(to: vault.fileURL(for: "T-003"), atomically: true, encoding: .utf8)
+    try "not a task".write(to: vault.folder.appendingPathComponent("_db.base"), atomically: true, encoding: .utf8)
+    let tasks = try vault.openTasks()
+    try expect(tasks.map(\.key), ["T-001", "T-002"])
+    try expect(tasks.map(\.summary), [#"Platform Catalog : écrire le manifest "local""#, "It's waiting"])
+    try expect(tasks.map(\.priority), ["High", "Medium"])
+    try expect(tasks.map(\.status), ["todo", "waiting"])
+    try expect(tasks.map(\.due), ["2026-11-22", nil])
+    try expect(tasks.map(\.sensitive), [false, true])
+    try expect(tasks[1].visibleSummary, "")
+}
+await check("closing and reprioritising edit the frontmatter only") {
+    let vault = try scratchVault()
+    let url = vault.fileURL(for: "T-004")
+    try note("T-004", title: "\"Rotate the token\"").write(to: url, atomically: true, encoding: .utf8)
+    try vault.setPriority(key: "T-004", priority: "Highest")
+    try vault.close(key: "T-004", today: "2026-11-20")
+    let text = try String(contentsOf: url, encoding: .utf8)
+    try expect(text.contains("\nstatus: done\n"), true)
+    try expect(text.contains("\ndone_at: 2026-11-20\n"), true)
+    try expect(text.contains("\npriority: highest\n"), true)
+    try expect(text.hasSuffix("Body of T-004: status: done is only text here."), true)
+    try expect(try vault.openTasks().isEmpty, true)
+}
+await check("a new task takes the next id and the whole format") {
+    let vault = try scratchVault()
+    try note("T-009", title: "\"Nine\"", status: "dropped").write(to: vault.fileURL(for: "T-009"), atomically: true, encoding: .utf8)
+    let key = try vault.create(title: #"Lire la spec "v2""#, today: "2026-11-20")
+    try expect(key, "T-010")
+    let task = try vault.openTasks().first
+    try expect(task?.summary, #"Lire la spec "v2""#)
+    try expect(task?.priority, "Medium")
+    let text = try String(contentsOf: vault.fileURL(for: key), encoding: .utf8)
+    for line in ["origin: manual", "jira: \"\"", "sensitive: false", "created: 2026-11-20"] {
+        try expect(text.contains("\n\(line)\n"), true)
+    }
+}
+await check("a missing task is reported") {
+    do {
+        try scratchVault().close(key: "T-404")
+        throw Mismatch(description: "expected an error")
+    } catch is ShellError {}
 }
 
 // MARK: Clients
 
-await check("Jira search reads acli's JSON") {
-    let runner = FakeRunner()
-    // The shape acli prints, trimmed to what the client reads.
-    runner.outputs["search"] = ShellResult(exitCode: 0, stdout: """
-    [{"key": "SFE-415", "id": "1", "fields": {"summary": "Kickoff", "priority": {"name": "Highest"}, "status": {"name": "To Do"}}},
-     {"key": "SFE-12", "id": "2", "fields": {"summary": "No priority", "status": {"name": "In Progress"}}}]
-    """, stderr: "")
-    let tickets = try await JiraClient(config: .defaults, runner: runner).search()
-    try expect(tickets.map(\.key), ["SFE-415", "SFE-12"])
-    try expect(tickets.map(\.priority), ["Highest", "Medium"])
-    try expect(Array(runner.calls.first?.prefix(3) ?? []), ["jira", "workitem", "search"])
-}
-await check("Jira create answers the new key") {
-    let runner = FakeRunner()
-    runner.outputs["create"] = ShellResult(exitCode: 0, stdout: #"{"key": "PE-9001", "id": "77"}"#, stderr: "")
-    let key = try await JiraClient(config: .defaults, runner: runner).create(project: "PE", summary: "Rotate the token")
-    try expect(key, "PE-9001")
-    try expect(runner.calls.first ?? [], ["jira", "workitem", "create", "--project", "PE", "--type", "Task", "--summary", "Rotate the token", "--json"])
-}
 await check("a failing tool reports what it said") {
     let runner = FakeRunner()
-    runner.outputs["search"] = ShellResult(exitCode: 1, stdout: "", stderr: "✗ Error: field 'created' is not allowed")
+    runner.outputs["-p"] = ShellResult(exitCode: 1, stdout: "", stderr: "✗ Error: not logged in")
     do {
-        _ = try await JiraClient(config: .defaults, runner: runner).search()
+        _ = try await Planner(config: .defaults, runner: runner).plan(tickets: [ticket("T-001", "High")], busy: [], now: Date())
         throw Mismatch(description: "expected an error")
     } catch let error as ShellError {
-        try expect(error.message.contains("is not allowed"), true)
+        try expect(error.message.contains("not logged in"), true)
     }
 }
 // MARK: Planner
@@ -248,6 +286,16 @@ await check("a claude error is reported") {
     } catch let error as ShellError {
         try expect(error.message.contains("Not logged in"), true)
     }
+}
+
+await check("a sensitive task reaches the planner by its key alone") {
+    let task = Ticket(key: "T-005", summary: "Entretien annuel", priority: "High", status: "todo", created: nil, sensitive: true)
+    let runner = FakeRunner()
+    runner.outputs["-p"] = planAnswer([])
+    _ = try await Planner(config: .defaults, runner: runner).plan(tickets: [task], busy: [], now: Date())
+    let request = runner.calls.first?.dropFirst().first ?? ""
+    try expect(request.contains("Entretien"), false)
+    try expect(request.contains("T-005"), true)
 }
 
 // MARK: Inbox

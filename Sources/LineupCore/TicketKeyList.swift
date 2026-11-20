@@ -1,8 +1,7 @@
 import Foundation
 
-/// Ticket keys the user chose by hand, kept in a JSON file of `~/.config/lineup` apart from the
-/// settings, so choosing never rewrites them: the pinned tickets, which join the list whatever
-/// the JQL says, and the hidden ones, which leave it.
+/// Task keys the user chose by hand, kept in a JSON file of `~/.config/lineup` apart from the
+/// settings, so choosing never rewrites them: the hidden tasks, which leave the list.
 public struct TicketKeyList: Sendable {
     let url: URL
 
@@ -14,9 +13,7 @@ public struct TicketKeyList: Sendable {
         self.init(url: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/lineup/\(file)"))
     }
 
-    /// Tickets of any project pinned to the list.
-    public static var pinned: TicketKeyList { TicketKeyList(file: "pinned.json") }
-    /// Tickets taken out of the list and out of planning.
+    /// Tasks taken out of the list and out of planning.
     public static var hidden: TicketKeyList { TicketKeyList(file: "hidden.json") }
 
     public func keys() -> [String] {
@@ -41,10 +38,4 @@ public struct TicketKeyList: Sendable {
         encoder.outputFormatting = .prettyPrinted
         try encoder.encode(keys).write(to: url, options: .atomic)
     }
-}
-
-/// The text as a ticket key, "pe-2469" read as "PE-2469", or nil when it is not one.
-public func ticketKey(fromQuery text: String) -> String? {
-    let trimmed = text.trimmingCharacters(in: .whitespaces).uppercased()
-    return trimmed.range(of: #"^[A-Z][A-Z0-9_]+-\d+$"#, options: .regularExpression) != nil ? trimmed : nil
 }

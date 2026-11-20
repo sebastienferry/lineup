@@ -74,7 +74,7 @@ struct Header: View {
                 Image(systemName: "wand.and.stars")
             }
             .buttonStyle(.borderless)
-            .help("Planifier les tickets à planifier avec Claude")
+            .help("Planifier les tâches à planifier avec Claude")
             .disabled(store.isPlanning || backlog.unscheduled.isEmpty)
             .keyboardShortcut("p")
             Button {
@@ -93,7 +93,7 @@ struct Header: View {
                 Image(systemName: isAdding ? "xmark.circle.fill" : "plus.circle.fill").font(.title3)
             }
             .buttonStyle(.borderless)
-            .help("Créer un ticket")
+            .help("Créer une tâche")
             .keyboardShortcut("n")
         }
         .padding(.horizontal, 12)
@@ -169,7 +169,7 @@ struct SearchBar: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Rechercher un ticket ou une réunion", text: $store.query)
+            TextField("Rechercher une tâche ou une réunion", text: $store.query)
                 .textFieldStyle(.plain)
                 .focused($isFocused)
                 .onExitCommand { store.query = "" }
@@ -201,57 +201,33 @@ struct SearchBar: View {
 struct AddBar: View {
     @EnvironmentObject var store: Store
     @Binding var isAdding: Bool
-    @State private var project = ""
     @State private var text = ""
-    @State private var isSubmitting = false
     @FocusState private var isFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if store.config.createProjects.isEmpty {
-                Text("Ajoute des projets dans « createProjects » (Réglages) pour créer des tickets.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                Picker("", selection: $project) {
-                    ForEach(store.config.createProjects, id: \.self) { project in
-                        Text("Ticket \(project)").tag(project)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                HStack {
-                    TextField("Titre du ticket \(project)", text: $text)
-                        .textFieldStyle(.roundedBorder)
-                        .focused($isFocused)
-                        .onSubmit(submit)
-                        .disabled(isSubmitting)
-                    Button("Créer", action: submit)
-                        .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty || isSubmitting)
-                }
-                Text("Ajoute « @ 14h », « @ demain 10h » ou « @ 2026-10-22 09:00 » pour bloquer une heure dans l’agenda.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+            HStack {
+                TextField("Sujet : action (demandeur)", text: $text)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($isFocused)
+                    .onSubmit(submit)
+                Button("Créer", action: submit)
+                    .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty)
             }
+            Text("Crée une tâche T-xxx dans le vault. Ajoute « @ 14h », « @ demain 10h » ou « @ 2026-10-22 09:00 » pour bloquer une heure dans l’agenda.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
-        .onAppear {
-            if !store.config.createProjects.contains(project) { project = store.config.createProjects.first ?? "" }
-            isFocused = true
-        }
+        .onAppear { isFocused = true }
     }
 
     private func submit() {
-        let input = text
-        guard !input.trimmingCharacters(in: .whitespaces).isEmpty, !project.isEmpty else { return }
-        isSubmitting = true
-        Task {
-            if await store.add(input, to: project) {
-                text = ""
-                isAdding = false
-            }
-            isSubmitting = false
+        guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        if store.add(text) {
+            text = ""
+            isAdding = false
         }
     }
 }
@@ -268,18 +244,6 @@ struct ListContent: View {
             if store.updatedAt == nil {
                 ProgressView().frame(maxWidth: .infinity).padding(40)
             }
-            if let key = ticketKey(fromQuery: store.query),
-               !store.tickets.contains(where: { $0.key == key }), !store.pinned.contains(key) {
-                Button {
-                    store.pin(key)
-                } label: {
-                    Label("Épingler \(key) dans la liste", systemImage: "pin")
-                }
-                .buttonStyle(.borderless)
-                .disabled(store.busy.contains(key))
-                .padding(.horizontal, 12)
-                .padding(.top, 10)
-            }
             if !backlog.blocked.isEmpty {
                 SectionTitle(text: "Dans l’agenda", count: backlog.blocked.count)
                 ForEach(backlog.blocked) { item in
@@ -288,7 +252,7 @@ struct ListContent: View {
             }
             SectionTitle(text: "À planifier", count: backlog.unscheduled.count)
             if backlog.unscheduled.isEmpty && store.updatedAt != nil {
-                EmptyLine(text: "Tous les tickets sont planifiés.")
+                EmptyLine(text: "Toutes les tâches sont planifiées.")
             }
             ForEach(backlog.unscheduled) { ticket in
                 TicketRow(ticket: ticket)
@@ -339,7 +303,7 @@ struct EmptyLine: View {
     }
 }
 
-/// A ticket with no block in the calendar: check it off, move its priority, or plan it with Claude.
+/// A task with no block in the calendar: check it off, move its priority, or plan it with Claude.
 struct TicketRow: View {
     @EnvironmentObject var store: Store
     let ticket: Ticket
@@ -347,35 +311,53 @@ struct TicketRow: View {
 
     var body: some View {
         Row(isHovered: $isHovered, isBusy: store.busy.contains(ticket.key)) {
-            CheckButton(help: "Passer en \(store.config.doneStatus)") { store.closeTicket(ticket) }
+            CheckButton(help: "Terminer (status: done)") { store.closeTicket(ticket) }
             PriorityBadge(priority: ticket.priority)
             KeyLink(key: ticket.key)
-            if store.pinned.contains(ticket.key) {
-                Image(systemName: "pin.fill").font(.caption).foregroundStyle(.secondary).help("Épinglé à la main")
-            }
-            Text(ticket.summary).lineLimit(1).truncationMode(.tail).help(ticket.summary)
+            TaskTitle(ticket: ticket)
             Spacer(minLength: 4)
             if isHovered {
-                if store.pinned.contains(ticket.key) {
-                    IconButton(symbol: "pin.slash", help: "Retirer de la liste") { store.unpin(ticket.key) }
+                IconButton(symbol: "chevron.up", help: "Priorité plus haute", isEnabled: steppedPriority(ticket.priority, by: -1) != nil) {
+                    store.step(ticket, by: -1)
                 }
-                if store.canChangePriority {
-                    IconButton(symbol: "chevron.up", help: "Priorité plus haute", isEnabled: steppedPriority(ticket.priority, by: -1) != nil) {
-                        store.step(ticket, by: -1)
-                    }
-                    IconButton(symbol: "chevron.down", help: "Priorité plus basse", isEnabled: steppedPriority(ticket.priority, by: 1) != nil) {
-                        store.step(ticket, by: 1)
-                    }
+                IconButton(symbol: "chevron.down", help: "Priorité plus basse", isEnabled: steppedPriority(ticket.priority, by: 1) != nil) {
+                    store.step(ticket, by: 1)
                 }
-                IconButton(symbol: "eye.slash", help: "Masquer : ni dans la liste, ni planifié") { store.hide(ticket.key) }
+                IconButton(symbol: "eye.slash", help: "Masquer : ni dans la liste, ni planifiée") { store.hide(ticket.key) }
                 IconButton(symbol: "wand.and.stars", help: "Trouver un créneau avec Claude", isEnabled: !store.isPlanning) {
                     store.plan(only: ticket)
                 }
+            } else if let due = ticket.due {
+                Text("→ \(String(due.suffix(5)).split(separator: "-").reversed().joined(separator: "/"))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(due <= String(localMinute(Date()).prefix(10)) ? .red : .secondary)
+                    .help("Échéance \(due)")
             } else if let created = ticket.created {
                 Text(age(created)).font(.caption).foregroundStyle(.tertiary)
             } else {
                 Text(ticket.status).font(.caption).foregroundStyle(.tertiary).lineLimit(1)
             }
+        }
+    }
+}
+
+/// A task's title, or a lock for a sensitive one, whose title stays in the vault.
+struct TaskTitle: View {
+    let ticket: Ticket
+    var isDimmed = false
+
+    var body: some View {
+        if ticket.sensitive {
+            Label("Sensible", systemImage: "lock.fill")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .help("Tâche sensible : le titre reste dans le vault")
+        } else {
+            Text(ticket.summary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .foregroundStyle(isDimmed ? .secondary : .primary)
+                .help(ticket.summary)
         }
     }
 }
@@ -421,7 +403,11 @@ struct PlanContent: View {
                             Text(dueLabel(proposal.at)).font(.callout.monospacedDigit()).frame(width: 86, alignment: .leading)
                             Text("\(proposal.minutes) min").font(.caption).foregroundStyle(.secondary)
                             KeyLink(key: proposal.key)
-                            Text(proposal.summary).lineLimit(1).truncationMode(.tail)
+                            if proposal.summary.isEmpty {
+                                Image(systemName: "lock.fill").foregroundStyle(.secondary).help("Tâche sensible")
+                            } else {
+                                Text(proposal.summary).lineLimit(1).truncationMode(.tail)
+                            }
                         }
                         Text(proposal.reason).font(.caption).foregroundStyle(.secondary).padding(.leading, 94)
                     }
@@ -448,7 +434,7 @@ struct PlanContent: View {
     }
 }
 
-/// A ticket with time set aside in the calendar: close it, or take the block out.
+/// A task with time set aside in the calendar: close it, or take the block out.
 struct BlockedRow: View {
     @EnvironmentObject var store: Store
     let item: Backlog.Blocked
@@ -457,24 +443,24 @@ struct BlockedRow: View {
     var body: some View {
         let ticket = item.ticket
         Row(isHovered: $isHovered, isBusy: store.busy.contains(ticket.key) || store.busy.contains(item.event.id)) {
-            CheckButton(help: "Passer en \(store.config.doneStatus)") { store.closeTicket(ticket) }
+            CheckButton(help: "Terminer (status: done)") { store.closeTicket(ticket) }
             Text("\(dueLabel(localMinute(item.event.start)))-\(String(localMinute(item.event.end).suffix(5)))")
                 .font(.callout.monospacedDigit())
                 .foregroundStyle(.secondary)
                 .frame(width: 124, alignment: .leading)
             PriorityBadge(priority: ticket.priority)
             KeyLink(key: ticket.key)
-            Text(ticket.summary).lineLimit(1).truncationMode(.tail).help(ticket.summary)
+            TaskTitle(ticket: ticket)
             Spacer(minLength: 4)
             if isHovered {
-                IconButton(symbol: "eye.slash", help: "Masquer : ni dans la liste, ni planifié") { store.hide(ticket.key) }
+                IconButton(symbol: "eye.slash", help: "Masquer : ni dans la liste, ni planifiée") { store.hide(ticket.key) }
                 IconButton(symbol: "calendar.badge.minus", help: "Retirer le bloc de l’agenda") { store.unblock(item) }
             }
         }
     }
 }
 
-/// A hidden ticket, dimmed, with a button to bring it back to the list.
+/// A hidden task, dimmed, with a button to bring it back to the list.
 struct HiddenRow: View {
     @EnvironmentObject var store: Store
     let ticket: Ticket
@@ -484,7 +470,7 @@ struct HiddenRow: View {
         Row(isHovered: $isHovered, isBusy: store.busy.contains(ticket.key)) {
             PriorityBadge(priority: ticket.priority)
             KeyLink(key: ticket.key)
-            Text(ticket.summary).lineLimit(1).truncationMode(.tail).foregroundStyle(.secondary).help(ticket.summary)
+            TaskTitle(ticket: ticket, isDimmed: true)
             Spacer(minLength: 4)
             IconButton(symbol: "eye", help: "Réafficher dans la liste") { store.unhide(ticket.key) }
         }
@@ -715,7 +701,7 @@ struct KeyLink: View {
                 )
         }
         .buttonStyle(.plain)
-        .help("Ouvrir dans Jira")
+        .help("Ouvrir dans Obsidian")
         .fixedSize()
         .onHover { hovering in
             isHovered = hovering
