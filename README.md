@@ -1,36 +1,60 @@
 # Lineup
 
-A macOS menu bar app for the work in front of you: your open Jira tickets by priority, your
-meetings, and the notifications your tools post, in one panel.
+A macOS menu bar app for the work in front of you: the open tasks of your Obsidian vault by
+priority, your meetings, and the notifications your tools post, in one panel.
 
-- **List**: the tickets with a block in your calendar, soonest first, then the others, highest
-  priority first. Check a ticket off (it moves to Done), raise or lower its priority, take its
-  block out of the calendar, or hide it: a hidden ticket leaves the list and is never planned,
-  until shown again from the folded "Masqués" section.
+- **List**: the tasks with a block in your calendar, soonest first, then the others, highest
+  priority first. Check a task off (its note gets `status: done` and `done_at`), raise or lower
+  its priority, take its block out of the calendar, or hide it: a hidden task leaves the list
+  and is never planned, until shown again from the folded "Masqués" section. A key opens the
+  task's note in Obsidian.
 - **Agenda**: today and the next days, from your calendars, with a button to join the video
   call.
-- **Plan with Claude** (`⌘P`, or ✨ on a ticket): Claude proposes a slot and a duration for
-  each unscheduled ticket, highest priority first, around your meetings and inside your working
-  hours. You review the proposals, untick the ones you do not want, pick the calendar, and
-  apply: each becomes an event of its duration, titled with the ticket key and linking to it.
-  The list then shows the ticket under "Dans l'agenda" until the block is over.
+- **Plan with Claude** (`⌘P`, or ✨ on a task): Claude proposes a slot and a duration for
+  each unscheduled task, highest priority first and before its due date, around your meetings
+  and inside your working hours. You review the proposals, untick the ones you do not want,
+  pick the calendar, and apply: each becomes an event of its duration, titled with the task key
+  alone and linking to its note. The list then shows the task under "Dans l'agenda" until the
+  block is over.
 - **Search** (`⌘F`): narrows the list and the agenda to what matches every word typed.
-  Type a ticket key of any project (`OPS-12`) to pin it to the list until it is closed.
 - **Notifs**: an inbox any script, CI job, hook or agent posts to with `lineup-notify`, and
   that Claude reads and writes through a local MCP server. The menu bar shows how many are
   unread. See [Notifications](#notifications).
-- **Quick add** (`⌘N`): a ticket in one of your projects. Add `@ 14h`, `@ demain 10h` or
-  `@ 2026-10-22 09:00` to also block an hour for it in the calendar.
+- **Quick add** (`⌘N`): a task note in the vault, with the next free id. Add `@ 14h`,
+  `@ demain 10h` or `@ 2026-10-22 09:00` to also block an hour for it in the calendar.
 
-It talks to the tools you already use, signed in once:
+It reads local files and the tools you already use:
 
 | What | Through | Needs |
 | --- | --- | --- |
-| Search, create and close tickets | [`acli`](https://developer.atlassian.com/cloud/acli/) | `acli jira auth login` |
-| Change a priority | Jira REST API | an API token in the Keychain (optional) |
+| Tasks | the notes of the vault's tasks folder | access to the folder granted on first launch when it is in `~/Documents` |
 | Agenda | macOS Calendar (EventKit) | your calendars added in Calendar; access granted on first launch |
 | Planning | the `claude` CLI, print mode | Claude Code installed and signed in |
 | Notifications | `~/.config/lineup/inbox.json` | nothing |
+
+### Tasks
+
+One note per task in the tasks folder, named after its id (`tasks/t-042.md`), whose
+frontmatter is the source of truth:
+
+```yaml
+---
+id: T-042
+title: "Topic: action (requester)"
+status: todo            # todo | doing | waiting | done | dropped
+priority: medium        # highest | high | medium | low | lowest
+created: 2026-11-19
+due:                    # optional, YYYY-MM-DD
+done_at:                # set when status becomes done or dropped
+sensitive: false
+---
+```
+
+The list shows the `todo`, `doing` and `waiting` ones and reloads within two seconds of a
+change to a note. Lineup edits only the frontmatter lines it changes and leaves the body and
+the other keys as they are. A calendar event whose title is a key (`T-042`) is that task's
+block. A task with `sensitive: true` shows as its key and a lock: its title is never sent to
+the planner nor written to the calendar.
 
 ## Install
 
@@ -51,18 +75,13 @@ Every key is optional:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `jiraSite` | `https://your-site.atlassian.net` | Jira site, for links and REST calls |
-| `jiraEmail` | `""` | Account for REST calls (priority changes) |
-| `jql` | your open tickets | Tickets the list shows |
-| `createProjects` | `[]` | Projects a quick add can create a ticket in |
-| `issueType` | `Task` | Type of a created ticket |
-| `doneStatus` | `Done` | Status a checked-off ticket moves to |
-| `acliPath` | `/opt/homebrew/bin/acli` | Where `acli` is |
+| `vaultPath` | `~/Documents/Vaults/brain` | The Obsidian vault |
+| `tasksFolder` | `tasks` | Its folder of task notes |
 | `agendaDays` | `3` | Days the agenda shows |
 | `refreshMinutes` | `5` | How often the panel refreshes |
-| `workdayStart`, `workdayEnd` | `09:00`, `18:30` | Hours the planner fits tickets into, Monday to Friday |
+| `workdayStart`, `workdayEnd` | `09:00`, `18:30` | Hours the planner fits tasks into, Monday to Friday |
 | `planDays` | `5` | Days ahead the planner may use |
-| `maxPlanned` | `8` | Most tickets one "plan everything" run takes |
+| `maxPlanned` | `8` | Most tasks one "plan everything" run takes |
 | `planModel` | `sonnet` | Model the planner asks |
 | `claudePath` | `~/.local/bin/claude` | Where the `claude` CLI is |
 
@@ -70,28 +89,19 @@ For example:
 
 ```json
 {
-  "jiraSite": "https://example.atlassian.net",
-  "jiraEmail": "you@example.com",
-  "jql": "project = TEAM AND statusCategory != Done ORDER BY priority DESC, created ASC",
-  "createProjects": ["TEAM", "OPS"]
+  "vaultPath": "~/Notes/work",
+  "agendaDays": 5
 }
 ```
 
-### Priority changes
-
-`acli` cannot change a priority, so the ▲ ▼ buttons call the Jira REST API. They appear once
-`jiraEmail` is set and an [API token](https://id.atlassian.com/manage-profile/security/api-tokens)
-is in the Keychain:
-
-```bash
-security add-generic-password -s lineup -a you@example.com -w
-```
+Keys of earlier versions (`jiraSite`, `jql`, `createProjects`...) are ignored.
 
 ### How planning works
 
 The app runs `claude -p` with a system prompt of its own, no tools, no MCP server and no
 settings, and asks for a structured answer validated against a JSON schema. Claude only sees
-the tickets to plan (key, summary, priority, status), the busy slots of the coming days and the
+the tasks to plan (key, title, priority, status, due date; the key alone for a sensitive one),
+the busy slots of the coming days and the
 working hours, which keeps a run around 1,500 tokens. The app then checks every proposal itself
 (future, weekday, inside working hours, no overlap with a meeting, a block or another
 proposal) and lists the ones it dropped and why. Nothing is written until you apply, and then only to the calendar you picked.
@@ -165,13 +175,13 @@ migration is done". To have Claude Code post on its own when it waits for you, a
 ```bash
 swift build                  # build everything
 swift run lineup-checks     # run the checks of LineupCore
-swift run lineup-checks --live   # also ask the real claude to plan made-up tickets
+swift run lineup-checks --live   # also ask the real claude to plan made-up tasks
 swift run Lineup         # run the app without a bundle (no calendar access)
 swift run lineup-notify list     # the inbox's command line
 ```
 
 `LineupCore` holds everything testable: the models, the quick add parser, the configuration,
-the `acli` and REST clients, and the inbox with its MCP server. `lineup-notify` is the
+the task vault, the planner, and the inbox with its MCP server. `lineup-notify` is the
 inbox's command line. `Lineup` is the SwiftUI app. The checks are a
 plain executable because XCTest and Swift Testing both need Xcode.
 

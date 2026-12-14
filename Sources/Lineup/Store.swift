@@ -10,11 +10,13 @@ final class Store: ObservableObject {
     @Published var view: View = .list
     @Published private(set) var tickets: [Ticket] = []
     @Published private(set) var events: [AgendaEvent] = []
-    @Published private(set) var errors: [String] = []
+    /// What could not be read: the vault's tasks, the calendar.
+    var errors: [String] { [tasksError, calendarError].compactMap { $0 } }
+    @Published private(set) var tasksError: String?
+    @Published private(set) var calendarError: String?
     @Published private(set) var updatedAt: Date?
     @Published private(set) var isRefreshing = false
-    @Published private(set) var canChangePriority = false
-    /// The ticket keys and event ids an action is running on, drawn dimmed until it finishes.
+    /// The task keys and event ids an action is running on, drawn dimmed until it finishes.
     @Published private(set) var busy: Set<String> = []
     /// A one-line report of the last action, cleared after a few seconds.
     @Published private(set) var notice: String?
@@ -22,9 +24,7 @@ final class Store: ObservableObject {
     @Published var plan: Plan?
     /// The search query; empty shows everything.
     @Published var query = ""
-    /// The keys pinned by hand; their open tickets join the list.
-    @Published private(set) var pinned: [String] = TicketKeyList.pinned.keys()
-    /// The keys hidden by hand; their tickets leave the list and are never planned.
+    /// The keys hidden by hand; their tasks leave the list and are never planned.
     @Published private(set) var hidden: [String] = TicketKeyList.hidden.keys()
     @Published private(set) var isPlanning = false
     /// The notifications of the inbox, newest first, reloaded as soon as the file changes.
@@ -34,13 +34,14 @@ final class Store: ObservableObject {
     private let calendar = CalendarClient()
     private let inbox = Inbox()
     private var inboxModifiedAt: Date?
+    private var tasksModifiedAt: Date?
     private var timer: Timer?
-    private var inboxTimer: Timer?
+    private var watchTimer: Timer?
 
-    var jira: JiraClient { JiraClient(config: config) }
-    var backlog: Backlog { Backlog(tickets: tickets, events: upcoming, projects: projects, hiddenKeys: Set(hidden)) }
+    var vault: TaskVault { TaskVault(config: config) }
+    var backlog: Backlog { Backlog(tickets: tickets, events: upcoming, projects: [TaskVault.keyPrefix], hiddenKeys: Set(hidden)) }
     /// Upcoming events over the planning horizon: the agenda shows the first days, the backlog
-    /// links tickets to their blocks across all of them.
+    /// links tasks to their blocks across all of them.
     @Published private(set) var upcoming: [AgendaEvent] = []
     /// The calendars a plan can be written to, and the one chosen, remembered by the app.
     @Published private(set) var writableCalendars: [CalendarClient.WritableCalendar] = []
@@ -48,14 +49,6 @@ final class Store: ObservableObject {
     @Published var planCalendarId: String = UserDefaults.standard.string(forKey: "planCalendarId")
         ?? UserDefaults(suiteName: "io.github.sebferry.backlogbar")?.string(forKey: "planCalendarId") ?? "" {
         didSet { UserDefaults.standard.set(planCalendarId, forKey: "planCalendarId") }
-    }
-    /// The projects ticket keys are recognised in: the configured ones and those of pinned keys.
-    var projects: [String] {
-        var projects = config.knownProjects
-        for key in pinned {
-            if let project = key.split(separator: "-").first.map(String.init), !projects.contains(project) { projects.append(project) }
-        }
-        return projects
     }
     /// The backlog the views draw: the search applied.
     var visibleBacklog: Backlog { backlog.filtered(by: query) }
@@ -72,15 +65,20 @@ final class Store: ObservableObject {
     func start() {
         // The menu bar label's task can run again when the label redraws; start once.
         guard timer == nil else { return }
+        reloadTasks()
         Task { await refresh() }
         timer = Timer.scheduledTimer(withTimeInterval: TimeInterval(max(config.refreshMinutes, 1) * 60), repeats: true) { [weak self] _ in
             Task { await self?.refresh() }
         }
-        // Other processes post to the inbox at any time; checking its date every two seconds
-        // costs one stat and shows a notification right away.
+        // The skills, Obsidian and other processes change the tasks and post to the inbox at
+        // any time; checking their dates every two seconds costs a few stats and shows a change
+        // right away.
         reloadInbox()
-        inboxTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.reloadInbox() }
+        watchTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.reloadInbox()
+                self?.reloadTasks()
+            }
         }
     }
 
@@ -91,25 +89,42 @@ final class Store: ObservableObject {
         inboxItems = inbox.items()
     }
 
+    /// Reads the open tasks again when a note of the vault changed, or always when forced.
+    private func reloadTasks(force: Bool = false) {
+        let vault = vault
+        let modifiedAt = vault.modifiedAt()
+        guard force || modifiedAt != tasksModifiedAt || tasksError != nil else { return }
+        tasksModifiedAt = modifiedAt
+        hidden = TicketKeyList.hidden.keys()
+        do {
+            tickets = try vault.openTasks()
+            tasksError = nil
+        } catch {
+            tasksError = "Tâches : \(vault.folder.path) illisible (\(error.localizedDescription))"
+        }
+        updatedAt = Date()
+    }
+
+    /// Reads everything again. Asked while a read runs, it reads once more when that one ends,
+    /// so a change made in the meantime is not missed until the next timer tick.
     func refresh() async {
-        guard !isRefreshing else { return }
+        guard !isRefreshing else {
+            refreshesAgain = true
+            return
+        }
         isRefreshing = true
         defer { isRefreshing = false }
+        repeat {
+            refreshesAgain = false
+            await load()
+        } while refreshesAgain
+    }
+
+    private var refreshesAgain = false
+
+    private func load() async {
         config = Config.load()
-        var errors: [String] = []
-
-        pinned = TicketKeyList.pinned.keys()
-        hidden = TicketKeyList.hidden.keys()
-        let pinnedKeys = pinned
-        async let ticketsResult = capture { () -> [Ticket] in
-            let found = try await self.jira.search()
-            let extra = try await self.jira.openTickets(keys: pinnedKeys.filter { key in !found.contains { $0.key == key } })
-            return found + extra
-        }
-        let (fetchedTickets, ticketsError) = await ticketsResult
-        if let fetchedTickets { tickets = fetchedTickets }
-        if let ticketsError { errors.append("Jira : \(ticketsError)") }
-
+        reloadTasks(force: true)
         if await calendar.requestAccess() {
             upcoming = calendar.events(days: max(config.agendaDays, config.planDays))
             let agendaEnd = Calendar.current.date(byAdding: .day, value: max(config.agendaDays, 1), to: Calendar.current.startOfDay(for: Date())) ?? Date()
@@ -118,49 +133,50 @@ final class Store: ObservableObject {
             if !writableCalendars.contains(where: { $0.id == planCalendarId }) {
                 planCalendarId = writableCalendars.first?.id ?? ""
             }
+            calendarError = nil
         } else {
-            errors.append("Agenda : accès au calendrier refusé (Réglages Système › Confidentialité › Calendriers)")
+            calendarError = "Agenda : accès au calendrier refusé (Réglages Système › Confidentialité › Calendriers)"
         }
-        canChangePriority = jira.canChangePriority
-        self.errors = errors
         updatedAt = Date()
     }
 
     // MARK: Actions
 
+    /// Closes the task in its note: `status: done` and `done_at` today.
     func closeTicket(_ ticket: Ticket) {
-        perform(on: ticket.key, done: "✅ \(ticket.key) passé en \(config.doneStatus)") {
-            try await self.jira.close(key: ticket.key)
+        change(done: "✅ \(ticket.key) terminée") {
+            try self.vault.close(key: ticket.key)
         }
     }
 
     func step(_ ticket: Ticket, by step: Int) {
         guard let target = steppedPriority(ticket.priority, by: step) else { return }
-        perform(on: ticket.key, done: "\(ticket.key) : \(ticket.priority) → \(target)") {
-            try await self.jira.setPriority(key: ticket.key, priority: target)
+        change(done: "\(ticket.key) : \(ticket.priority) → \(target)") {
+            try self.vault.setPriority(key: ticket.key, priority: target)
         }
     }
 
-    /// A quick add: a ticket in the project, and a block in the calendar when "@" named a time.
-    func add(_ input: String, to project: String) async -> Bool {
+    /// A quick add: a task in the vault, and a block in the calendar when "@" named a time.
+    func add(_ input: String) -> Bool {
         guard let task = parseQuickTask(input, now: localMinute(Date())) else {
             show("Rien à ajouter : le titre est vide")
             return false
         }
         do {
-            let key = try await jira.create(project: project, summary: task.title)
+            let key = try vault.create(title: task.title)
             if task.isScheduled, let start = parseLocalMinute(task.at) {
                 _ = try calendar.addEvent(
-                    title: "\(key) \(task.title)",
+                    title: key,
                     start: start,
                     minutes: 60,
                     calendarId: planCalendarId,
-                    url: config.browseURL(for: key),
+                    url: config.obsidianURL(for: key),
                     notes: nil
                 )
             }
-            show("🎫 \(key) créé\(task.isScheduled ? " et bloqué \(task.at.dropFirst(5))" : "")")
-            await refresh()
+            show("📝 \(key) créée\(task.isScheduled ? " et bloquée \(task.at.dropFirst(5))" : "")")
+            reloadTasks(force: true)
+            Task { await refresh() }
             return true
         } catch {
             show("⚠ Rien ajouté : \(error.localizedDescription)")
@@ -200,7 +216,8 @@ final class Store: ObservableObject {
     }
 
     /// Writes the chosen proposals as events of their duration in the chosen calendar, titled
-    /// with the ticket key, so the list files the ticket under "Dans l'agenda".
+    /// with the task key alone and nothing from the task in them, as the vault asks; the list
+    /// files the task under "Dans l'agenda".
     func apply(_ proposals: [PlanProposal]) {
         let calendarId = planCalendarId
         plan = nil
@@ -212,12 +229,12 @@ final class Store: ObservableObject {
             }
             do {
                 _ = try calendar.addEvent(
-                    title: "\(proposal.key) \(proposal.summary)",
+                    title: proposal.key,
                     start: start,
                     minutes: proposal.minutes,
                     calendarId: calendarId,
-                    url: config.browseURL(for: proposal.key),
-                    notes: proposal.reason
+                    url: config.obsidianURL(for: proposal.key),
+                    notes: nil
                 )
             } catch {
                 failures.append("\(proposal.key) (\(error.localizedDescription))")
@@ -227,7 +244,7 @@ final class Store: ObservableObject {
         Task { await refresh() }
     }
 
-    /// Removes a ticket's block from the calendar; the ticket goes back to "À planifier".
+    /// Removes a task's block from the calendar; the task goes back to "À planifier".
     func unblock(_ item: Backlog.Blocked) {
         perform(on: item.event.id, done: "\(item.ticket.key) retiré de l’agenda") {
             try self.calendar.removeEvent(id: item.event.id)
@@ -267,38 +284,24 @@ final class Store: ObservableObject {
         reloadInbox(force: true)
     }
 
-    // MARK: Pins
+    // MARK: Hiding
 
-    /// Pins a ticket of any project, once Jira confirms it exists.
-    func pin(_ key: String) {
-        perform(on: key, done: "📌 \(key) épinglé") {
-            let ticket = try await self.jira.ticket(key: key)
-            try TicketKeyList.pinned.add(ticket.key)
-            self.query = ""
-        }
-    }
-
-    func unpin(_ key: String) {
-        perform(on: key, done: "\(key) retiré de la liste") {
-            try TicketKeyList.pinned.remove(key)
-        }
-    }
-
-    /// Takes a ticket out of the list and out of planning, until it is shown again.
+    /// Takes a task out of the list and out of planning, until it is shown again.
     func hide(_ key: String) {
-        perform(on: key, done: "🙈 \(key) masqué") {
+        change(done: "🙈 \(key) masquée") {
             try TicketKeyList.hidden.add(key)
         }
     }
 
     func unhide(_ key: String) {
-        perform(on: key, done: "\(key) de nouveau dans la liste") {
+        change(done: "\(key) de nouveau dans la liste") {
             try TicketKeyList.hidden.remove(key)
         }
     }
 
+    /// Opens the task's note in Obsidian.
     func open(_ key: String) {
-        if let url = config.browseURL(for: key) { NSWorkspace.shared.open(url) }
+        if let url = config.obsidianURL(for: key) { NSWorkspace.shared.open(url) }
     }
 
     func openConfig() {
@@ -369,15 +372,22 @@ final class Store: ObservableObject {
         }
     }
 
+    /// A change to local files: done at once, then the tasks read again.
+    private func change(done message: String, _ work: () throws -> Void) {
+        do {
+            try work()
+            show(message)
+        } catch {
+            show("⚠ \(error.localizedDescription)")
+        }
+        reloadTasks(force: true)
+    }
+
     private func show(_ message: String) {
         notice = message
         Task {
             try? await Task.sleep(for: .seconds(5))
             if notice == message { notice = nil }
         }
-    }
-
-    private func capture<T>(_ work: @escaping () async throws -> T) async -> (T?, String?) {
-        do { return (try await work(), nil) } catch { return (nil, error.localizedDescription) }
     }
 }

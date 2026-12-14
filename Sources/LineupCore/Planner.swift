@@ -59,7 +59,8 @@ public struct Planner: Sendable {
     schedule, the busy slots of the coming days, the working hours and the current time. For \
     each ticket, choose one start time inside working hours, in the future, that does not \
     overlap a busy slot or another of your proposals, and an estimated duration in minutes \
-    (multiples of 15, from 15 to 180). Put higher priorities earlier. Keep a ticket that cannot \
+    (multiples of 15, from 15 to 180). Put higher priorities earlier, and a ticket with a due \
+    date before it when possible. Keep a ticket that cannot \
     fit out of the answer. Give each proposal a short reason in French (at most 12 words). \
     Answer only through the structured output, times as "YYYY-MM-DD HH:MM" in local time.
     """
@@ -95,7 +96,8 @@ public struct Planner: Sendable {
             "workingHours": ["start": config.workdayStart, "end": config.workdayEnd, "days": "Monday to Friday"],
             "horizonDays": config.planDays,
             "busy": busy.map { ["start": localMinute($0.start, timeZone: timeZone), "end": localMinute($0.end, timeZone: timeZone), "title": $0.title] },
-            "tickets": tickets.map { ["key": $0.key, "summary": $0.summary, "priority": $0.priority, "status": $0.status] },
+            // A sensitive task goes by its key alone: its title never leaves the vault.
+            "tickets": tickets.map { ["key": $0.key, "summary": $0.visibleSummary, "priority": $0.priority, "status": $0.status, "due": $0.due ?? ""] },
         ]
         let data = (try? JSONSerialization.data(withJSONObject: context, options: [.sortedKeys])) ?? Data()
         return "Schedule these tickets. Context:\n" + String(decoding: data, as: UTF8.self)
@@ -166,7 +168,7 @@ public struct Planner: Sendable {
                 rejected.append("\(item.key) : chevauche un créneau occupé à \(localMinute(clash.0, timeZone: timeZone).suffix(5))")
             } else {
                 taken.append((start, end))
-                proposals.append(PlanProposal(key: item.key, summary: ticket.summary, at: String(at), minutes: minutes, reason: item.reason))
+                proposals.append(PlanProposal(key: item.key, summary: ticket.visibleSummary, at: String(at), minutes: minutes, reason: item.reason))
             }
         }
         return Plan(proposals: proposals.sorted { $0.at < $1.at }, rejected: rejected)

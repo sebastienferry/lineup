@@ -1,6 +1,6 @@
 import Foundation
 
-/// An open Jira ticket, as the list shows it.
+/// An open task of the vault, as the list shows it.
 public struct Ticket: Identifiable, Equatable, Sendable {
     public var id: String { key }
     public let key: String
@@ -8,14 +8,24 @@ public struct Ticket: Identifiable, Equatable, Sendable {
     public let priority: String
     public let status: String
     public let created: Date?
+    /// The deadline, "YYYY-MM-DD", when there is one.
+    public let due: String?
+    /// A sensitive task's title never leaves the vault: the list, the planner and the calendar
+    /// show its key alone.
+    public let sensitive: Bool
 
-    public init(key: String, summary: String, priority: String, status: String, created: Date?) {
+    public init(key: String, summary: String, priority: String, status: String, created: Date?, due: String? = nil, sensitive: Bool = false) {
         self.key = key
         self.summary = summary
         self.priority = priority
         self.status = status
         self.created = created
+        self.due = due
+        self.sensitive = sensitive
     }
+
+    /// The title as it may be shown or sent: empty for a sensitive task.
+    public var visibleSummary: String { sensitive ? "" : summary }
 }
 
 /// A calendar event of the agenda.
@@ -37,8 +47,8 @@ public struct AgendaEvent: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Jira's two priority schemes, highest first: the default one, and the older one some projects
-/// keep. A step up or down stays within the ticket's own scheme.
+/// The two priority schemes, highest first: the vault's (Jira's default), and the older Jira one
+/// some notes may still carry. A step up or down stays within the task's own scheme.
 public let priorityOrder = ["Highest", "High", "Medium", "Low", "Lowest"]
 public let legacyPriorityOrder = ["Blocker", "Critical", "Major", "Minor", "Trivial"]
 
@@ -127,7 +137,7 @@ public struct Backlog: Equatable, Sendable {
         let words = searchWords(query)
         guard !words.isEmpty else { return self }
         func matches(_ ticket: Ticket) -> Bool {
-            matchesAll(words, in: [ticket.key, ticket.summary, ticket.status, ticket.priority])
+            matchesAll(words, in: [ticket.key, ticket.visibleSummary, ticket.status, ticket.priority])
         }
         return Backlog(
             blocked: blocked.filter { matches($0.ticket) || matchesAll(words, in: [$0.event.title]) },
